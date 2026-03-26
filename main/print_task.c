@@ -140,9 +140,11 @@ static void print_task(void *arg)
     }
     park_data_t* park_data = NULL;
     if (xQueueReceive(ctx->q_park, &park_data, portMAX_DELAY) == pdTRUE) {
+        const char *open_str = park_data->open_from ? park_data->open_from : "-";
+        const char *close_str = park_data->closed_from ? park_data->closed_from : "-";
         printf("Park heute geöffnet: %s\n", park_data->opened_today ? "Ja" : "Nein");
-        printf("Park öffnet: %s\n", park_data->open_from);
-        printf("Park schließt: %s\n", park_data->closed_from);
+        printf("Park öffnet: %s\n", open_str);
+        printf("Park schließt: %s\n", close_str);
     } else {
         printf("Fehler: nichts aus Park Data Queue empfangen.\n");
         vTaskDelete(NULL);
@@ -165,13 +167,20 @@ static void print_task(void *arg)
     }
 
     struct tm tm_park_open_from = {0};
-    strptime(park_data->open_from, "%Y-%m-%dT%H:%M:%S", &tm_park_open_from);
-
     struct tm tm_park_closed_from = {0};
-    strptime(park_data->closed_from, "%Y-%m-%dT%H:%M:%S", &tm_park_closed_from);
+    if (park_data->open_from) {
+        strptime(park_data->open_from, "%Y-%m-%dT%H:%M:%S", &tm_park_open_from);
+        t_open_from = mktime(&tm_park_open_from);
+    } else {
+        t_open_from = t_current;
+    }
 
-    t_open_from = mktime(&tm_park_open_from);
-    t_closed_from = mktime(&tm_park_closed_from);
+    if (park_data->closed_from) {
+        strptime(park_data->closed_from, "%Y-%m-%dT%H:%M:%S", &tm_park_closed_from);
+        t_closed_from = mktime(&tm_park_closed_from);
+    } else {
+        t_closed_from = t_current;
+    }
 
     double park_open_since_secs = difftime(t_current, t_open_from); // If positive, then park is open
     printf("Park geöffnet seit %f Sekunden\n", park_open_since_secs);

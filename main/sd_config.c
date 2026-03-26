@@ -14,6 +14,7 @@
 #include "sdmmc_cmd.h"
 #include "sd_config.h"
 #include <strings.h>
+#include <errno.h>
 
 static const char *TAG_SD = "sd_config";
 
@@ -65,9 +66,9 @@ static bool sd_card_present(void)
     return level == 0;
 }
 
-static bool parse_line(char *line, char **out_ssid, char **out_pass)
+static bool parse_line(char *line, sd_wifi_config_t *cfg)
 {
-    if (!line) return false;
+    if (!line || !cfg) return false;
     size_t len = strlen(line);
     while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) {
         line[len - 1] = '\0';
@@ -87,13 +88,31 @@ static bool parse_line(char *line, char **out_ssid, char **out_pass)
     }
 
     if (strcasecmp(key, "WIFI_SSID") == 0) {
-        free(*out_ssid);
-        *out_ssid = strdup(val);
+        free(cfg->ssid);
+        cfg->ssid = strdup(val);
         return true;
     } else if (strcasecmp(key, "WIFI_PASS") == 0 || strcasecmp(key, "WIFI_PASSWORD") == 0) {
-        free(*out_pass);
-        *out_pass = strdup(val);
+        free(cfg->password);
+        cfg->password = strdup(val);
         return true;
+    } else if (strcasecmp(key, "WAKE_HOURS") == 0) {
+        errno = 0;
+        char *endptr = NULL;
+        long v = strtol(val, &endptr, 10);
+        if (errno == 0 && endptr && *endptr == '\0') {
+            cfg->wake_hours = (int)v;
+            cfg->wake_hours_set = true;
+            return true;
+        }
+    } else if (strcasecmp(key, "WAKE_MINUTES") == 0) {
+        errno = 0;
+        char *endptr = NULL;
+        long v = strtol(val, &endptr, 10);
+        if (errno == 0 && endptr && *endptr == '\0') {
+            cfg->wake_minutes = (int)v;
+            cfg->wake_minutes_set = true;
+            return true;
+        }
     }
     return false;
 }
@@ -103,6 +122,10 @@ bool sd_config_load_wifi(sd_wifi_config_t *cfg)
     if (!cfg) return false;
     cfg->ssid = NULL;
     cfg->password = NULL;
+    cfg->wake_hours = -1;
+    cfg->wake_minutes = -1;
+    cfg->wake_hours_set = false;
+    cfg->wake_minutes_set = false;
     bool mounted = false;
     sdmmc_card_t *card = NULL;
 
@@ -113,6 +136,7 @@ bool sd_config_load_wifi(sd_wifi_config_t *cfg)
         sd_power_off();
         return false;
     }
+    ESP_LOGI(TAG_SD, "SD card detected, mounting...");
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_1;
@@ -142,6 +166,7 @@ bool sd_config_load_wifi(sd_wifi_config_t *cfg)
         return false;
     }
     mounted = true;
+    ESP_LOGI(TAG_SD, "Mounted SD card at %s", SD_MOUNT_POINT);
 
     FILE *f = fopen(SD_CONFIG_FILE, "r");
     if (!f) {
@@ -150,16 +175,27 @@ bool sd_config_load_wifi(sd_wifi_config_t *cfg)
         sd_power_off();
         return false;
     }
+    ESP_LOGI(TAG_SD, "Reading config file: %s", SD_CONFIG_FILE);
 
     char line[256];
     while (fgets(line, sizeof(line), f)) {
-        (void)parse_line(line, &cfg->ssid, &cfg->password);
+        (void)parse_line(line, cfg);
     }
     fclose(f);
+
+    if (cfg->ssid) {
+        ESP_LOGI(TAG_SD, "Loaded WIFI_SSID: %s", cfg->ssid);
+    }
+
+    if (cfg->wake_hours_set || cfg->wake_minutes_set) {
+        ESP_LOGI(TAG_SD, "Config wake interval parsed: hours=%d (set=%d), minutes=%d (set=%d)",
+                 cfg->wake_hours, cfg->wake_hours_set, cfg->wake_minutes, cfg->wake_minutes_set);
+    }
 
     if (mounted) {
         esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, card);
     }
+    ESP_LOGI(TAG_SD, "SD card unmounted and power off");
     sd_power_off();
 
     if (cfg->ssid && cfg->ssid[0] != '\0') {

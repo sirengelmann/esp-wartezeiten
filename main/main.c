@@ -84,9 +84,32 @@ void app_main(void)
     q_status_summary = xQueueCreate(1, sizeof(status_summary_t));
     configASSERT(q_coaster && q_park && q_time_print && q_time_rtc && s_display_done && q_status_summary);
 
+    uint8_t wake_hours = WAKE_INTERVAL_HOURS;
+    uint8_t wake_minutes = WAKE_INTERVAL_MINUTES;
+
     sd_wifi_config_t sd_cfg = {0};
     if (sd_config_load_wifi(&sd_cfg)) {
         wifi_conn_set_credentials(sd_cfg.ssid, sd_cfg.password);
+        ESP_LOGI(TAG_MAIN, "Wi-Fi credentials loaded from SD");
+    }
+
+    if (sd_cfg.wake_hours_set && sd_cfg.wake_minutes_set) {
+        int h = sd_cfg.wake_hours;
+        int m = sd_cfg.wake_minutes;
+        bool valid = false;
+        if (h > 0) {
+            valid = (h < 24 && m >= 0 && m < 60);
+        } else if (h == 0) {
+            valid = (m >= 1 && m < 60);
+        }
+
+        if (valid) {
+            wake_hours = (uint8_t)h;
+            wake_minutes = (uint8_t)m;
+            ESP_LOGI(TAG_MAIN, "Wake interval loaded from SD: %d hour(s), %d minute(s)", h, m);
+        } else {
+            ESP_LOGW(TAG_MAIN, "Invalid wake interval in SD config (hours=%d, minutes=%d); using defaults", h, m);
+        }
     }
 
     wifi_conn_init();
@@ -154,13 +177,13 @@ void app_main(void)
                 sched_err = rtc_schedule_alarm_time_of_day((uint8_t)tm_open->tm_hour, (uint8_t)tm_open->tm_min);
                 ESP_LOGI(TAG_MAIN, "Before park opening; scheduling wake at %02d:%02d", tm_open->tm_hour, tm_open->tm_min);
             } else {
-                sched_err = rtc_schedule_next_alarm(WAKE_INTERVAL_HOURS, WAKE_INTERVAL_MINUTES);
+                sched_err = rtc_schedule_next_alarm(wake_hours, wake_minutes);
             }
         } else {
-            sched_err = rtc_schedule_next_alarm(WAKE_INTERVAL_HOURS, WAKE_INTERVAL_MINUTES);
+            sched_err = rtc_schedule_next_alarm(wake_hours, wake_minutes);
         }
     } else {
-        sched_err = rtc_schedule_next_alarm(WAKE_INTERVAL_HOURS, WAKE_INTERVAL_MINUTES);
+        sched_err = rtc_schedule_next_alarm(wake_hours, wake_minutes);
     }
 
     ESP_ERROR_CHECK_WITHOUT_ABORT(sched_err);
