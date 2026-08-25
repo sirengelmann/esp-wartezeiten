@@ -16,5 +16,6 @@
     "--query-driver=/home/soere/.espressif/tools/xtensa-esp-elf/esp-14.2.0_20241119/xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc",
     "--compile-commands-dir=/home/soere/esp-wartezeiten/build"
   ],
-  "idf.flashType": "UART"
+  "idf.flashType": "UART",
+  "idf.currentSetup": "/home/soere/esp/v5.5.1/esp-idf"
 }

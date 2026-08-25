@@ -115,6 +115,29 @@ static cJSON* json_find_item_by_name(cJSON* cJSON_root, const char *name)
     return NULL;
 }
 
+static cJSON* json_find_item_by_id(cJSON* cJSON_root, const char *id)
+{
+    cJSON* cJSON_arr = NULL;
+    if (cJSON_IsArray(cJSON_root)) cJSON_arr = cJSON_root; else if (cJSON_IsObject(cJSON_root)) {
+        cJSON_arr = cJSON_GetObjectItem(cJSON_root, "data");
+        if (!cJSON_IsArray(cJSON_arr)) cJSON_arr = cJSON_GetObjectItem(cJSON_root, "items");
+        if (!cJSON_IsArray(cJSON_arr)) cJSON_arr = cJSON_GetObjectItem(cJSON_root, "results");
+        if (!cJSON_IsArray(cJSON_arr)) {
+            cJSON* cJSON_id = cJSON_GetObjectItem(cJSON_root, "uuid");
+            if (cJSON_IsString(cJSON_id) && strcasecmp(cJSON_id->valuestring, id) == 0) return cJSON_root;
+        }
+    }
+    if (!cJSON_IsArray(cJSON_arr)) return NULL;
+
+    cJSON* cJSON_item = NULL;
+    cJSON_ArrayForEach(cJSON_item, cJSON_arr) {
+        if (!cJSON_IsObject(cJSON_item)) continue;
+        cJSON* cJSON_id = cJSON_GetObjectItem(cJSON_item, "uuid");
+        if (cJSON_IsString(cJSON_id) && strcasecmp(cJSON_id->valuestring, id) == 0) return cJSON_item;
+    }
+    return NULL;
+}
+
 // Deine Art, Strings in Strukturen zu schreiben (mit realloc etc.) bleibt exakt so:
 static bool json_populate_coaster_data(cJSON* cJSON_coaster, coaster_data_t* coaster_data)
 {
@@ -207,7 +230,7 @@ static void waitingtimes_task(void* arg)
     void** pack = (void**)arg;
     QueueHandle_t out_q = (QueueHandle_t)pack[0];
     const char*   park_id = (const char*)pack[1];
-    const char*   target  = (const char*)pack[2];
+    const char*   ride_id  = (const char*)pack[2];
     free(pack);
 
     if (!wifi_conn_wait_ip(pdMS_TO_TICKS(20000))) {
@@ -232,11 +255,12 @@ static void waitingtimes_task(void* arg)
 
     cJSON* cJSON_root = cJSON_Parse(http_buf.buf);
     if (cJSON_root) {
-        cJSON *coaster = json_find_item_by_name(cJSON_root, target);
+        //cJSON *coaster = json_find_item_by_name(cJSON_root, ride_id);
+        cJSON *coaster = json_find_item_by_id(cJSON_root, ride_id);
         if (coaster) {
             (void)json_populate_coaster_data(coaster, coaster_data);
         } else {
-            ESP_LOGW(TAG_API, "Eintrag '%s' nicht gefunden.", target);
+            ESP_LOGW(TAG_API, "Eintrag '%s' nicht gefunden.", ride_id);
         }
         cJSON_Delete(cJSON_root);
     } else {
@@ -332,7 +356,7 @@ static void openingtimes_task(void* arg)
 // -----------------------------------------------------------------------------
 // Public Start-Funktionen
 // -----------------------------------------------------------------------------
-void start_fetch_waitingtimes_api_task(QueueHandle_t out_queue_coaster,
+/*void start_fetch_waitingtimes_api_task(QueueHandle_t out_queue_coaster,
                           const char* park_id,
                           const char* target_ride_name)
 {
@@ -340,6 +364,16 @@ void start_fetch_waitingtimes_api_task(QueueHandle_t out_queue_coaster,
     pack[0] = (void*)out_queue_coaster;
     pack[1] = (void*)park_id;
     pack[2] = (void*)target_ride_name;
+    xTaskCreate(waitingtimes_task, "waitingtimes_task", 8192, pack, 5, NULL);
+}*/
+void start_fetch_waitingtimes_api_task(QueueHandle_t out_queue_coaster,
+                          const char* park_id,
+                          const char* ride_id)
+{
+    void** pack = calloc(3, sizeof(void*));
+    pack[0] = (void*)out_queue_coaster;
+    pack[1] = (void*)park_id;
+    pack[2] = (void*)ride_id;
     xTaskCreate(waitingtimes_task, "waitingtimes_task", 8192, pack, 5, NULL);
 }
 

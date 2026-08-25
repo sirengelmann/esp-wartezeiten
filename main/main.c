@@ -28,6 +28,7 @@
 
 
 #define PARK_ID          "30816cc0-aedb-4bfc-a180-b269a3a2f31d"
+#define RIDE_ID          "38d87d15-5698-4a67-b61f-1eb51301a1ce"
 #define TARGET_RIDE_NAME "Voltron Nevera"
 #define RTC_ALERT_GPIO   GPIO_NUM_7
 #define WAKE_INTERVAL_HOURS   0
@@ -145,7 +146,8 @@ void app_main(void)
         start_rtc_task(q_time_rtc);
     }
 
-    start_fetch_waitingtimes_api_task(q_coaster, PARK_ID, TARGET_RIDE_NAME);
+    //start_fetch_waitingtimes_api_task(q_coaster, PARK_ID, TARGET_RIDE_NAME);
+    start_fetch_waitingtimes_api_task(q_coaster, PARK_ID, RIDE_ID);
     start_fetch_openingtimes_api_task(q_park,    PARK_ID);
     start_print_task(q_coaster, q_park, q_time_print, TARGET_RIDE_NAME, s_display_done, q_status_summary);
 
