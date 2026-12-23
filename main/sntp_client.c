@@ -24,6 +24,14 @@ static const char* TAG_SNTP = "sntp_client";
 // Tasks
 // -----------------------------------------------------------------------------
 
+// Meldet den Empfängern per NULL-Zeiger, dass keine Zeit kommt
+static void send_failure(QueueHandle_t out_q_print, QueueHandle_t out_q_rtc)
+{
+    time_data_t* none = NULL;
+    if (out_q_print) (void)xQueueSend(out_q_print, &none, 0);
+    if (out_q_rtc)   (void)xQueueSend(out_q_rtc, &none, 0);
+}
+
 // Task: sntp_task (Aktuelle Zeit von einem SNTP Server beziehen)
 static void sntp_task(void* arg)
 {
@@ -33,7 +41,8 @@ static void sntp_task(void* arg)
     free(pack);
 
     if (!wifi_conn_wait_ip(pdMS_TO_TICKS(20000))) {
-        ESP_LOGE(TAG_SNTP, "Timeout: keine Wi-Fi Verbindung (waitingtimes)");
+        ESP_LOGE(TAG_SNTP, "Timeout: keine Wi-Fi Verbindung (sntp)");
+        send_failure(out_q_print, out_q_rtc);
         vTaskDelete(NULL);
         return;
     }
@@ -56,6 +65,7 @@ static void sntp_task(void* arg)
         ESP_LOGE(TAG_SNTP, "Failed to update system time within timeout");
         // Aufräumen
         esp_netif_sntp_deinit();
+        send_failure(out_q_print, out_q_rtc);
         vTaskDelete(NULL);
         return;
     }
@@ -65,9 +75,6 @@ static void sntp_task(void* arg)
 
     struct tm* tm_local_ptr = (struct tm*) calloc(1,sizeof(struct tm));
     struct tm* tm_utc_ptr = (struct tm*) calloc(1,sizeof(struct tm));
-
-    setenv("TZ", "CET-1CEST,M3.5.0/2,M10.5.0/3", 1);
-    tzset();
 
     time(&now);
 

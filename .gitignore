@@ -5,3 +5,6 @@ sdkconfig.ci
 *.pyc
 *.swp
 .DS_Store
+# enthalten WLAN-Zugangsdaten
+sdkconfig
+sdkconfig copy

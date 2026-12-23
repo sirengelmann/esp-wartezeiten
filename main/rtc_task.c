@@ -46,6 +46,7 @@ void buffer_to_struct_tm(uint8_t *buffer, struct tm *tmstruct)
     for(uint8_t mon = 0; mon < (uint8_t)tmstruct->tm_mon; mon++) cumsum_result += daysInMonth[mon];
     if ((uint8_t)tmstruct->tm_mon > 1 && !(((uint8_t)tmstruct->tm_year) & 0x03)) cumsum_result += 1;
     tmstruct->tm_yday = cumsum_result;
+    tmstruct->tm_isdst = -1; /* RTC holds local time; let mktime() determine DST */
 }
 
 
@@ -336,64 +337,53 @@ esp_err_t rtc_schedule_alarm_time_of_day(uint8_t hour, uint8_t minute)
 // Tasks
 // -----------------------------------------------------------------------------
 
-// Task: rtc_task ()
+// Schreibt die per SNTP bezogene Zeit in den RTC-Chip
+static esp_err_t rtc_write_time(const struct tm *tm_local)
+{
+    i2c_master_bus_handle_t bus_handle = NULL;
+    i2c_master_dev_handle_t rtc_dev_handle = NULL;
+    esp_err_t err = rtc_create_handles(&bus_handle, &rtc_dev_handle);
+    if (err != ESP_OK) return err;
+
+    uint8_t time_buf[8];
+    struct_tm_to_buffer(tm_local, time_buf);
+    err = rtc_write_regs(rtc_dev_handle, PCF85263A_REG_100TH_SECONDS, time_buf, sizeof(time_buf));
+
+    rtc_destroy_handles(bus_handle, rtc_dev_handle);
+    return err;
+}
+
+// Task: rtc_task (wartet auf die SNTP-Zeit, stellt die RTC und meldet das Ergebnis)
 static void rtc_task(void* arg)
 {
     void** pack = (void**)arg;
     QueueHandle_t in_q_time = (QueueHandle_t)pack[0];
+    QueueHandle_t out_q_result = (QueueHandle_t)pack[1];
     free(pack);
-    
-    vTaskDelay( 3000 / portTICK_PERIOD_MS);
-    
-    // Use shared helper to create I2C handles
-    i2c_master_bus_handle_t bus_handle = NULL;
-    i2c_master_dev_handle_t rtc_dev_handle = NULL;
-    ESP_ERROR_CHECK(rtc_create_handles(&bus_handle, &rtc_dev_handle));
 
-    ESP_LOGI(TAG_RTC, "rtc chip zu i2c bus hinzugefuegt");
-
-    uint8_t read_buf[8] = {0};
-    uint8_t startaddr = PCF85263A_REG_100TH_SECONDS;
-
-
-    struct tm *tm_struct = (struct tm *) calloc(1, sizeof(struct tm));
-
-
-    ESP_ERROR_CHECK(i2c_master_transmit_receive(rtc_dev_handle, &startaddr, 1, read_buf, sizeof(read_buf), 10 /*ms*/));
-    //ESP_LOGI(TAG_RTC, "Sekunde aktuell: %d%d s, Hundertstel Sekunden aktuell: %d%d ms", (read_buf[1]>>4)&0x07, read_buf[1]&0x0F, (read_buf[0]>>4)&0x0F, (read_buf[0]&0x0F));
-    buffer_to_struct_tm(read_buf, tm_struct);
-    char printfbuf[80];
-    strftime(printfbuf, 80, "Heutiges Datum: %d.%m.%Y, Uhrzeit: %H:%M:%S", tm_struct);
-    ESP_LOGI(TAG_RTC, "%s", printfbuf);
-
-
+    esp_err_t result = ESP_FAIL;
     time_data_t* time_data = NULL;
-    if (xQueueReceive(in_q_time, &time_data, portMAX_DELAY) == pdTRUE) {
-        struct tm* tm_local_ptr = time_data->time_local;
-        uint8_t write_buf[9];
-        write_buf[0] = PCF85263A_REG_100TH_SECONDS;
-        struct_tm_to_buffer(tm_local_ptr, &write_buf[1]);
-        ESP_ERROR_CHECK(i2c_master_transmit(rtc_dev_handle, write_buf, sizeof(write_buf), 10 /*ms*/));
+    if (xQueueReceive(in_q_time, &time_data, portMAX_DELAY) == pdTRUE && time_data) {
+        result = rtc_write_time(time_data->time_local);
+    }
+
+    if (result == ESP_OK) {
         ESP_LOGI(TAG_RTC, "rtc zeit via sntp gesetzt");
     } else {
-        printf("Fehler: nichts aus time Queue empfangen.\n");
-        vTaskDelete(NULL);
-        return;
+        ESP_LOGE(TAG_RTC, "rtc zeit nicht gesetzt: %s", esp_err_to_name(result));
     }
-    // Anything below here (e.g., looping) not needed currently.
 
-
-
-    rtc_destroy_handles(bus_handle, rtc_dev_handle);
+    if (out_q_result) (void)xQueueOverwrite(out_q_result, &result);
     vTaskDelete(NULL);
 }
 
 // -----------------------------------------------------------------------------
 // Public Start-Funktionen
 // -----------------------------------------------------------------------------
-void start_rtc_task(QueueHandle_t in_queue_time)
+void start_rtc_task(QueueHandle_t in_queue_time, QueueHandle_t out_queue_result)
 {
-    void** pack = calloc(1, sizeof(void*));
+    void** pack = calloc(2, sizeof(void*));
     pack[0] = (void*)in_queue_time;
+    pack[1] = (void*)out_queue_result;
     xTaskCreate(rtc_task, "rtc_task", 8192, pack, 5, NULL);
 }

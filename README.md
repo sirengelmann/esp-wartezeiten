@@ -35,14 +35,14 @@ If the card/file/keys are missing, the app uses the Wi‑Fi credentials set in m
 ## Build & Flash
 - ESP-IDF project; typical workflow:
   ```
-  idf.py set-target esp32
+  idf.py set-target esp32s3
   idf.py build
   idf.py -p /dev/ttyUSB0 flash monitor
   ```
-- Keep `sdkconfig` under version control if you want to share the exact menuconfig settings.
+- Shared settings live in `sdkconfig.defaults`. `sdkconfig` is generated from it, contains your Wi‑Fi credentials and must not be committed.
 
 ## Repository Hints
-- Ignore build artifacts (`build/`, `sdkconfig.old`, `sdkconfig.ci`, logs); keep `sdkconfig` if desired.
+- Ignore build artifacts (`build/`, `sdkconfig.old`, `sdkconfig.ci`, logs) and `sdkconfig` (contains Wi‑Fi credentials).
 - Sources live in `main/`; dependencies are tracked via `dependencies.lock`/`managed_components/`.
 
 ## Behavior Overview
@@ -51,7 +51,8 @@ If the card/file/keys are missing, the app uses the Wi‑Fi credentials set in m
 3. Decide if this is a “refresh wake” (time-of-day match); run SNTP + write RTC when needed.
 4. Fetch API data; render to e-paper; signal completion.
 5. Choose next alarm based on park/coaster state: short interval while open, park-open time if before open, or next-day refresh time when closed.
-6. Enter deep sleep.
+6. If anything fails (Wi‑Fi, API, SNTP), keep the previous image and retry after at least 1, 5, 15, 30, then every 60 minutes.
+7. Enter deep sleep.
 
 Enjoy fast, low-power updates on your e-paper display!***
 

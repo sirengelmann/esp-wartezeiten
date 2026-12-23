@@ -224,6 +224,13 @@ static bool json_populate_park_data(cJSON* cJSON_park, park_data_t* park_data)
 // Tasks
 // -----------------------------------------------------------------------------
 
+// Meldet dem Empfänger per NULL-Zeiger, dass keine Daten kommen (statt ihn warten zu lassen)
+static void send_failure(QueueHandle_t out_q)
+{
+    void* none = NULL;
+    if (out_q) (void)xQueueSend(out_q, &none, 0);
+}
+
 // Task: Waitingtimes (Attraktion suchen, coaster_data_t* zur Queue schicken)
 static void waitingtimes_task(void* arg)
 {
@@ -235,6 +242,7 @@ static void waitingtimes_task(void* arg)
 
     if (!wifi_conn_wait_ip(pdMS_TO_TICKS(20000))) {
         ESP_LOGE(TAG_API, "Timeout: keine Wi-Fi Verbindung (waitingtimes)");
+        send_failure(out_q);
         vTaskDelete(NULL);
         return;
     }
@@ -245,13 +253,16 @@ static void waitingtimes_task(void* arg)
 
     if (!http_get_to_buf(API_WAITINGTIMES_URL, park_id, &http_buf, 10000, &status)) {
         free(http_buf.buf);
+        send_failure(out_q);
         vTaskDelete(NULL);
         return;
     }
     ESP_LOGI(TAG_API, "Waitingtimes: HTTP Status=%d, empfangen=%d Bytes", status, http_buf.len);
 
     coaster_data_t* coaster_data = calloc(1, sizeof(*coaster_data));
-    if (!coaster_data) { free(http_buf.buf); vTaskDelete(NULL); return; }
+    if (!coaster_data) { free(http_buf.buf); send_failure(out_q); vTaskDelete(NULL); return; }
+    // calloc ergäbe 0 == COASTER_OPENED; ohne Treffer darf nicht "geöffnet, 0 min" angezeigt werden
+    coaster_data->status = COASTER_UNKNOWN;
 
     cJSON* cJSON_root = cJSON_Parse(http_buf.buf);
     if (cJSON_root) {
@@ -290,6 +301,7 @@ static void openingtimes_task(void* arg)
 
     if (!wifi_conn_wait_ip(pdMS_TO_TICKS(20000))) {
         ESP_LOGE(TAG_API, "Timeout: keine Wi-Fi Verbindung (openingtimes)");
+        send_failure(out_q);
         vTaskDelete(NULL);
         return;
     }
@@ -300,13 +312,14 @@ static void openingtimes_task(void* arg)
 
     if (!http_get_to_buf(API_OPENINGTIMES_URL, park_id, &hb, 10000, &status)) {
         free(hb.buf);
+        send_failure(out_q);
         vTaskDelete(NULL);
         return;
     }
     ESP_LOGI(TAG_API, "Openingtimes: HTTP Status=%d, empfangen=%d Bytes", status, hb.len);
 
     park_data_t* park = calloc(1, sizeof(*park));
-    if (!park) { free(hb.buf); vTaskDelete(NULL); return; }
+    if (!park) { free(hb.buf); send_failure(out_q); vTaskDelete(NULL); return; }
 
     cJSON* root = cJSON_Parse(hb.buf);
     if (root) {

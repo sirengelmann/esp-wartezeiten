@@ -15,7 +15,8 @@
 extern "C" {
 #endif
 
-void start_rtc_task(QueueHandle_t in_queue_time);
+/* out_queue_result (length 1, esp_err_t) receives ESP_OK once the RTC has been set. */
+void start_rtc_task(QueueHandle_t in_queue_time, QueueHandle_t out_queue_result);
 
 esp_err_t rtc_setup_alarm_mode(i2c_master_dev_handle_t rtc_dev_handle);
 esp_err_t rtc_set_alarm_time_of_day(i2c_master_dev_handle_t rtc_dev_handle, const struct tm *tm_alarm);
