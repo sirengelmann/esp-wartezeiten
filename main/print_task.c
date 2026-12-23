@@ -15,6 +15,7 @@
 #include "coaster_types.h"
 #include "print_task.h"
 #include "sntp_client.h"
+#include "wifi_conn.h"
 
 #include "lvgl.h"
 
@@ -92,8 +93,61 @@ static void my_flush(lv_display_t * disp, const lv_area_t * area, uint8_t * px_m
 
 
 
-/* Rendert das Bild in den Framebuffer; coaster_data == NULL zeigt das Fehlerbild. */
-static void render_screen(const coaster_data_t *coaster_data)
+typedef enum {
+    SCREEN_OK = 0,
+    SCREEN_NO_WIFI,
+    SCREEN_SERVER_ERROR,
+    SCREEN_NO_TIME,
+    SCREEN_UNKNOWN_STATUS,
+} screen_error_t;
+
+/* Schrift für die Fehlertexte (siehe sdkconfig.defaults) */
+#if LV_FONT_MONTSERRAT_20
+#define ERROR_TEXT_FONT (&lv_font_montserrat_20)
+#else
+#define ERROR_TEXT_FONT LV_FONT_DEFAULT
+#endif
+
+/* Icon mit kurzem Text darunter, zwischen den beiden Logos.
+   Die Montserrat-Schriften enthalten keine Umlaute. */
+static void draw_error(screen_error_t error)
+{
+    const char *symbol = LV_SYMBOL_WARNING;
+    const char *text = "Fehler";
+    switch (error) {
+    case SCREEN_NO_WIFI:        symbol = LV_SYMBOL_WIFI;    text = "Kein WLAN";        break;
+    case SCREEN_SERVER_ERROR:   symbol = LV_SYMBOL_WARNING; text = "Serverfehler";     break;
+    case SCREEN_NO_TIME:        symbol = LV_SYMBOL_REFRESH; text = "Keine Uhrzeit";    break;
+    case SCREEN_UNKNOWN_STATUS: symbol = "?";               text = "Status unbekannt"; break;
+    default: break;
+    }
+
+    lv_obj_t *icon = lv_label_create(lv_screen_active());
+    lv_label_set_text(icon, symbol);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_48, 0);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -14);
+
+    if (error == SCREEN_NO_WIFI) {
+        /* WLAN-Symbol durchstreichen: weißer Rand, darauf schwarzer Strich */
+        static const lv_point_precise_t points[] = {{4, 4}, {52, 46}};
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *line = lv_line_create(lv_screen_active());
+            lv_line_set_points(line, points, 2);
+            lv_obj_set_size(line, 56, 50);
+            lv_obj_set_style_line_width(line, i == 0 ? 13 : 5, 0);
+            lv_obj_set_style_line_color(line, i == 0 ? lv_color_white() : lv_color_black(), 0);
+            lv_obj_align(line, LV_ALIGN_CENTER, 0, -14);
+        }
+    }
+
+    lv_obj_t *label = lv_label_create(lv_screen_active());
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, ERROR_TEXT_FONT, 0);
+    lv_obj_align(label, LV_ALIGN_CENTER, 0, 24);
+}
+
+/* Rendert das Bild in den Framebuffer; coaster_data wird nur bei SCREEN_OK gelesen. */
+static void render_screen(const coaster_data_t *coaster_data, screen_error_t error)
 {
     /* --- LVGL setup (v9, 1 bpp) --- */
     
@@ -128,12 +182,8 @@ static void render_screen(const coaster_data_t *coaster_data)
     lv_display_set_draw_buffers(disp, &draw_buf, NULL);
 
 
-    if (!coaster_data) {
-        /* Keine aktuellen Daten: Warnsymbol statt einer veralteten Wartezeit */
-        lv_obj_t *label = lv_label_create(lv_screen_active());
-        lv_label_set_text(label, LV_SYMBOL_WARNING);
-        lv_obj_set_style_text_font(label, &lv_font_montserrat_48, 0);
-        lv_obj_center(label);
+    if (error != SCREEN_OK) {
+        draw_error(error);
     } else switch (coaster_data->status) {
 	case COASTER_OPENED: {
         lv_obj_t *label = lv_label_create(lv_screen_active());
@@ -169,10 +219,7 @@ static void render_screen(const coaster_data_t *coaster_data)
         lv_obj_align(img_lock, LV_ALIGN_CENTER, 0, 0);
     } break;
 	default: {
-        lv_obj_t *label = lv_label_create(lv_screen_active());
-        lv_label_set_text(label, "-");
-        lv_obj_set_style_text_font(label, &roboto_96, 0);
-        lv_obj_center(label);
+        draw_error(SCREEN_UNKNOWN_STATUS);
     } break;
 }
 
@@ -194,9 +241,9 @@ static void render_screen(const coaster_data_t *coaster_data)
 }
 
 /* Rendert und gibt auf dem E-Paper aus. */
-static bool show_screen(const coaster_data_t *coaster_data)
+static bool show_screen(const coaster_data_t *coaster_data, screen_error_t error)
 {
-    render_screen(coaster_data);
+    render_screen(coaster_data, error);
 
     /* --- E-Paper-Ausgabe: nimm direkt den 1bpp-Framebuffer --- */
     ESP_ERROR_CHECK(gpio_set_direction(1, GPIO_MODE_OUTPUT));
@@ -252,11 +299,18 @@ static void print_task(void *arg)
     coaster_data_t* coaster_data = NULL;
     park_data_t* park_data = NULL;
     time_data_t* time_data = NULL;
+    screen_error_t error = SCREEN_OK;
     if (!receive_data(ctx->q_coaster, &coaster_data, t_start) ||
-        !receive_data(ctx->q_park, &park_data, t_start) ||
-        !receive_data(ctx->q_time, &time_data, t_start)) {
-        printf("Fehler: Daten unvollständig, zeige Fehlerbild.\n");
-        (void)show_screen(NULL);
+        !receive_data(ctx->q_park, &park_data, t_start)) {
+        error = SCREEN_SERVER_ERROR;
+    } else if (!receive_data(ctx->q_time, &time_data, t_start)) {
+        error = SCREEN_NO_TIME;
+    }
+    if (error != SCREEN_OK) {
+        /* Ohne Verbindung scheitert alles andere auch, also die eigentliche Ursache zeigen. */
+        if (!wifi_conn_wait_ip(0)) error = SCREEN_NO_WIFI;
+        printf("Fehler: Daten unvollständig, zeige Fehlerbild %d.\n", (int)error);
+        (void)show_screen(NULL, error);
         finish(ctx);
         return;
     }
@@ -309,7 +363,7 @@ static void print_task(void *arg)
     else
         printf("Status Park: Wieder geschlossen, bevor er geöffnet war\n");
 
-    if (!show_screen(coaster_data)) {
+    if (!show_screen(coaster_data, SCREEN_OK)) {
         finish(ctx);
         return;
     }
@@ -342,5 +396,5 @@ void start_print_task(QueueHandle_t q_coaster,
     s_ctx.done_sem = done_sem;
     s_ctx.q_status_summary = q_status_summary;
 
-    xTaskCreate(print_task, "print_task", 4096, &s_ctx, 5, NULL);
+    xTaskCreate(print_task, "print_task", 8192, &s_ctx, 5, NULL);
 }
