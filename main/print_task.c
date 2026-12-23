@@ -92,105 +92,9 @@ static void my_flush(lv_display_t * disp, const lv_area_t * area, uint8_t * px_m
 
 
 
-/* Gesamtzeit für alle Daten: 20 s Wi-Fi + 15 s SNTP + Reserve */
-#define DATA_TIMEOUT_MS 45000
-
-/* Wartet bis zur gemeinsamen Frist auf einen Datenzeiger; NULL bedeutet Fehler beim Sender. */
-static bool receive_data(QueueHandle_t q, void *out_ptr, TickType_t t_start)
+/* Rendert das Bild in den Framebuffer; coaster_data == NULL zeigt das Fehlerbild. */
+static void render_screen(const coaster_data_t *coaster_data)
 {
-    const TickType_t limit = pdMS_TO_TICKS(DATA_TIMEOUT_MS);
-    const TickType_t elapsed = xTaskGetTickCount() - t_start;
-    void *data = NULL;
-    if (xQueueReceive(q, &data, elapsed < limit ? limit - elapsed : 0) != pdTRUE || !data) return false;
-    memcpy(out_ptr, &data, sizeof(data));
-    return true;
-}
-
-/* Gibt app_main frei und beendet den Task. Ohne Status-Summary gilt der Durchlauf als fehlgeschlagen. */
-static void finish(const print_task_ctx_t *ctx)
-{
-    if (ctx->done_sem) xSemaphoreGive(ctx->done_sem);
-    vTaskDelete(NULL);
-}
-
-static void print_task(void *arg)
-{
-    print_task_ctx_t *ctx = (print_task_ctx_t *)arg;
-    if (ctx == NULL) {
-        vTaskDelete(NULL);
-        return;
-    }
-
-    time_t t_current;
-    time_t t_open_from;
-    time_t t_closed_from;
-
-    const char *ride_name = ctx->target_ride_name ? ctx->target_ride_name : "Unbekannt";
-
-    /* Erst alle Daten holen, dann das Display anfassen: Bei Fehlern bleibt das alte Bild stehen. */
-    const TickType_t t_start = xTaskGetTickCount();
-    coaster_data_t* coaster_data = NULL;
-    park_data_t* park_data = NULL;
-    time_data_t* time_data = NULL;
-    if (!receive_data(ctx->q_coaster, &coaster_data, t_start) ||
-        !receive_data(ctx->q_park, &park_data, t_start) ||
-        !receive_data(ctx->q_time, &time_data, t_start)) {
-        printf("Fehler: Daten unvollständig, Display bleibt unverändert.\n");
-        finish(ctx);
-        return;
-    }
-
-    const char *coaster_name = coaster_data->name ? coaster_data->name : ride_name;
-    printf("Wartezeit %s: %d min\n", coaster_name, coaster_data->waitingtime);
-    printf("Status Coaster: %s\n", coaster_status_to_string(coaster_data->status));
-    free(coaster_data->name);
-    coaster_data->name = NULL;
-
-    printf("Park heute geöffnet: %s\n", park_data->opened_today ? "Ja" : "Nein");
-    printf("Park öffnet: %s\n", park_data->open_from ? park_data->open_from : "-");
-    printf("Park schließt: %s\n", park_data->closed_from ? park_data->closed_from : "-");
-
-    char time_str[64];
-    strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S %Z", time_data->time_local);
-    printf("Aktuelle Zeit: %s\n", time_str);
-    t_current = mktime(time_data->time_local);
-
-    struct tm tm_park_open_from = {0};
-    struct tm tm_park_closed_from = {0};
-    if (park_data->open_from) {
-        strptime(park_data->open_from, "%Y-%m-%dT%H:%M:%S", &tm_park_open_from);
-        tm_park_open_from.tm_isdst = -1; /* Sommerzeit von mktime() bestimmen lassen */
-        t_open_from = mktime(&tm_park_open_from);
-    } else {
-        t_open_from = t_current;
-    }
-
-    if (park_data->closed_from) {
-        strptime(park_data->closed_from, "%Y-%m-%dT%H:%M:%S", &tm_park_closed_from);
-        tm_park_closed_from.tm_isdst = -1; /* Sommerzeit von mktime() bestimmen lassen */
-        t_closed_from = mktime(&tm_park_closed_from);
-    } else {
-        t_closed_from = t_current;
-    }
-
-    double park_open_since_secs = difftime(t_current, t_open_from); // If positive, then park is open
-    printf("Park geöffnet seit %f Sekunden\n", park_open_since_secs);
-
-    double park_closed_since_secs = difftime(t_current, t_closed_from); // If positive, then park was open and now is closed
-    printf("Park geschlossen seit %f Sekunden\n", park_closed_since_secs);
-
-    if (park_open_since_secs < 0 && park_closed_since_secs < 0)
-        printf("Status Park: Noch nicht geöffnet\n");
-    else if (park_open_since_secs > 0 && park_closed_since_secs < 0)
-        printf("Status Park: Geöffnet\n");
-    else if (park_open_since_secs > 0 && park_closed_since_secs > 0)
-        printf("Status Park: Wieder geschlossen\n");
-    else
-        printf("Status Park: Wieder geschlossen, bevor er geöffnet war\n");
-
-
-
-
     /* --- LVGL setup (v9, 1 bpp) --- */
     
 
@@ -224,7 +128,13 @@ static void print_task(void *arg)
     lv_display_set_draw_buffers(disp, &draw_buf, NULL);
 
 
-    switch (coaster_data->status) {
+    if (!coaster_data) {
+        /* Keine aktuellen Daten: Warnsymbol statt einer veralteten Wartezeit */
+        lv_obj_t *label = lv_label_create(lv_screen_active());
+        lv_label_set_text(label, LV_SYMBOL_WARNING);
+        lv_obj_set_style_text_font(label, &lv_font_montserrat_48, 0);
+        lv_obj_center(label);
+    } else switch (coaster_data->status) {
 	case COASTER_OPENED: {
         lv_obj_t *label = lv_label_create(lv_screen_active());
         char buf[10];
@@ -281,6 +191,12 @@ static void print_task(void *arg)
     /* exakt EIN Frame rendern */
     lv_obj_invalidate(lv_screen_active());
     lv_timer_handler();
+}
+
+/* Rendert und gibt auf dem E-Paper aus. */
+static bool show_screen(const coaster_data_t *coaster_data)
+{
+    render_screen(coaster_data);
 
     /* --- E-Paper-Ausgabe: nimm direkt den 1bpp-Framebuffer --- */
     ESP_ERROR_CHECK(gpio_set_direction(1, GPIO_MODE_OUTPUT));
@@ -288,12 +204,115 @@ static void print_task(void *arg)
     vTaskDelay(pdMS_TO_TICKS(100));
     if (DEV_Module_Init() != 0) {
         printf("Fehler: Konnte Epaper nicht initialisieren.\n");
-        finish(ctx);
-        return;
+        return false;
     }
     EPD_1IN54_V2_Init();
     EPD_1IN54_V2_Clear();
     EPD_1IN54_V2_Display(framebuffer_1bpp);
+    return true;
+}
+
+/* Gesamtzeit für alle Daten: 20 s Wi-Fi + 15 s SNTP + Reserve */
+#define DATA_TIMEOUT_MS 45000
+
+/* Wartet bis zur gemeinsamen Frist auf einen Datenzeiger; NULL bedeutet Fehler beim Sender. */
+static bool receive_data(QueueHandle_t q, void *out_ptr, TickType_t t_start)
+{
+    const TickType_t limit = pdMS_TO_TICKS(DATA_TIMEOUT_MS);
+    const TickType_t elapsed = xTaskGetTickCount() - t_start;
+    void *data = NULL;
+    if (xQueueReceive(q, &data, elapsed < limit ? limit - elapsed : 0) != pdTRUE || !data) return false;
+    memcpy(out_ptr, &data, sizeof(data));
+    return true;
+}
+
+/* Gibt app_main frei und beendet den Task. Ohne Status-Summary gilt der Durchlauf als fehlgeschlagen. */
+static void finish(const print_task_ctx_t *ctx)
+{
+    if (ctx->done_sem) xSemaphoreGive(ctx->done_sem);
+    vTaskDelete(NULL);
+}
+
+static void print_task(void *arg)
+{
+    print_task_ctx_t *ctx = (print_task_ctx_t *)arg;
+    if (ctx == NULL) {
+        vTaskDelete(NULL);
+        return;
+    }
+
+    time_t t_current;
+    time_t t_open_from;
+    time_t t_closed_from;
+
+    const char *ride_name = ctx->target_ride_name ? ctx->target_ride_name : "Unbekannt";
+
+    /* Erst alle Daten holen, dann das Display anfassen. */
+    const TickType_t t_start = xTaskGetTickCount();
+    coaster_data_t* coaster_data = NULL;
+    park_data_t* park_data = NULL;
+    time_data_t* time_data = NULL;
+    if (!receive_data(ctx->q_coaster, &coaster_data, t_start) ||
+        !receive_data(ctx->q_park, &park_data, t_start) ||
+        !receive_data(ctx->q_time, &time_data, t_start)) {
+        printf("Fehler: Daten unvollständig, zeige Fehlerbild.\n");
+        (void)show_screen(NULL);
+        finish(ctx);
+        return;
+    }
+
+    const char *coaster_name = coaster_data->name ? coaster_data->name : ride_name;
+    printf("Wartezeit %s: %d min\n", coaster_name, coaster_data->waitingtime);
+    printf("Status Coaster: %s\n", coaster_status_to_string(coaster_data->status));
+    free(coaster_data->name);
+    coaster_data->name = NULL;
+
+    printf("Park heute geöffnet: %s\n", park_data->opened_today ? "Ja" : "Nein");
+    printf("Park öffnet: %s\n", park_data->open_from ? park_data->open_from : "-");
+    printf("Park schließt: %s\n", park_data->closed_from ? park_data->closed_from : "-");
+
+    char time_str[64];
+    strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S %Z", time_data->time_local);
+    printf("Aktuelle Zeit: %s\n", time_str);
+    t_current = mktime(time_data->time_local);
+
+    struct tm tm_park_open_from = {0};
+    struct tm tm_park_closed_from = {0};
+    if (park_data->open_from) {
+        strptime(park_data->open_from, "%Y-%m-%dT%H:%M:%S", &tm_park_open_from);
+        tm_park_open_from.tm_isdst = -1; /* Sommerzeit von mktime() bestimmen lassen */
+        t_open_from = mktime(&tm_park_open_from);
+    } else {
+        t_open_from = t_current;
+    }
+
+    if (park_data->closed_from) {
+        strptime(park_data->closed_from, "%Y-%m-%dT%H:%M:%S", &tm_park_closed_from);
+        tm_park_closed_from.tm_isdst = -1; /* Sommerzeit von mktime() bestimmen lassen */
+        t_closed_from = mktime(&tm_park_closed_from);
+    } else {
+        t_closed_from = t_current;
+    }
+
+    double park_open_since_secs = difftime(t_current, t_open_from); // If positive, then park is open
+    printf("Park geöffnet seit %f Sekunden\n", park_open_since_secs);
+
+    double park_closed_since_secs = difftime(t_current, t_closed_from); // If positive, then park was open and now is closed
+    printf("Park geschlossen seit %f Sekunden\n", park_closed_since_secs);
+
+    if (park_open_since_secs < 0 && park_closed_since_secs < 0)
+        printf("Status Park: Noch nicht geöffnet\n");
+    else if (park_open_since_secs > 0 && park_closed_since_secs < 0)
+        printf("Status Park: Geöffnet\n");
+    else if (park_open_since_secs > 0 && park_closed_since_secs > 0)
+        printf("Status Park: Wieder geschlossen\n");
+    else
+        printf("Status Park: Wieder geschlossen, bevor er geöffnet war\n");
+
+    if (!show_screen(coaster_data)) {
+        finish(ctx);
+        return;
+    }
 
     if (ctx->q_status_summary) {
         status_summary_t summary = {

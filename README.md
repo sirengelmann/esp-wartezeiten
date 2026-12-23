@@ -51,7 +51,7 @@ If the card/file/keys are missing, the app uses the Wi‑Fi credentials set in m
 3. Decide if this is a “refresh wake” (time-of-day match); run SNTP + write RTC when needed.
 4. Fetch API data; render to e-paper; signal completion.
 5. Choose next alarm based on park/coaster state: short interval while open, park-open time if before open, or next-day refresh time when closed.
-6. If anything fails (Wi‑Fi, API, SNTP), keep the previous image and retry after at least 1, 5, 15, 30, then every 60 minutes.
+6. If anything fails (Wi‑Fi, API, SNTP), show a warning symbol instead of an outdated waiting time and retry after at least 1, 5, 15, 30, then every 60 minutes.
 7. Enter deep sleep.
 
 Enjoy fast, low-power updates on your e-paper display!***
